@@ -72,22 +72,58 @@ Return JSON only: {"claims": ["claim 1", "claim 2"]}.
 def _tokenize(text: str):
     return set(re.findall(r"[a-zA-Z0-9₹.%]+", text.lower()))
 
-def retrieve_evidence(claim: str, source_lines: List[Dict[str, str]], top_k: int = 14):
-    """Lightweight lexical retrieval; keeps exact original source lines for citations."""
+
+def retrieve_evidence(claim, source_lines, top_k=14):
+    """Retrieve matching evidence together with financial table headers."""
     claim_tokens = _tokenize(claim)
+
     scored = []
+
     for row in source_lines:
         line_tokens = _tokenize(row["text"])
         overlap = len(claim_tokens & line_tokens)
-        # Give extra weight to numeric tokens because financial claims are number-sensitive.
-        claim_nums = {t for t in claim_tokens if any(ch.isdigit() for ch in t)}
+
+        claim_nums = {
+            t for t in claim_tokens if any(ch.isdigit() for ch in t)
+        }
         num_overlap = len(claim_nums & line_tokens)
+
         score = overlap + 2.5 * num_overlap
+
         if score > 0:
             scored.append((score, row))
+
     scored.sort(key=lambda x: x[0], reverse=True)
+
     selected = [row for _, row in scored[:top_k]]
+
+    # Preserve table headings from pages containing selected evidence.
+    selected_pages = {row["page"] for row in selected}
+
+    for row in source_lines:
+        if row["page"] not in selected_pages:
+            continue
+
+        text = row["text"].lower()
+
+        is_table_header = (
+            "particulars" in text
+            and ("q2 fy27" in text or "h1 fy27" in text)
+        )
+
+        if is_table_header and row not in selected:
+            selected.append(row)
+
+    # Sort by original document order.
+    selected.sort(
+        key=lambda x: (
+            int(x["page"]),
+            int(x["source_id"].split("-L")[1])
+        )
+    )
+
     return selected
+
 
 def verify_claim(client: OpenAI, claim: str, evidence: List[Dict[str, str]], evaluation_model: str):
     system = """
