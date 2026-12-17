@@ -73,10 +73,11 @@ def _tokenize(text: str):
     return set(re.findall(r"[a-zA-Z0-9₹.%]+", text.lower()))
 
 
-def retrieve_evidence(claim, source_lines, top_k=14):
-    """Retrieve matching evidence together with financial table headers."""
-    claim_tokens = _tokenize(claim)
 
+def retrieve_evidence(claim, source_lines, top_k=14):
+    """Retrieve relevant source pages with full surrounding context."""
+
+    claim_tokens = _tokenize(claim)
     scored = []
 
     for row in source_lines:
@@ -84,45 +85,34 @@ def retrieve_evidence(claim, source_lines, top_k=14):
         overlap = len(claim_tokens & line_tokens)
 
         claim_nums = {
-            t for t in claim_tokens if any(ch.isdigit() for ch in t)
+            t for t in claim_tokens
+            if any(ch.isdigit() for ch in t)
         }
-        num_overlap = len(claim_nums & line_tokens)
 
+        num_overlap = len(claim_nums & line_tokens)
         score = overlap + 2.5 * num_overlap
 
         if score > 0:
             scored.append((score, row))
 
+    if not scored:
+        return []
+
     scored.sort(key=lambda x: x[0], reverse=True)
 
-    selected = [row for _, row in scored[:top_k]]
+    # Identify pages containing relevant evidence.
+    selected_pages = {
+        row["page"] for _, row in scored[:top_k]
+    }
 
-    # Preserve table headings from pages containing selected evidence.
-    selected_pages = {row["page"] for row in selected}
+    # Return all extracted lines from those pages.
+    evidence = [
+        row for row in source_lines
+        if row["page"] in selected_pages
+    ]
 
-    for row in source_lines:
-        if row["page"] not in selected_pages:
-            continue
+    return evidence
 
-        text = row["text"].lower()
-
-        is_table_header = (
-            "particulars" in text
-            and ("q2 fy27" in text or "h1 fy27" in text)
-        )
-
-        if is_table_header and row not in selected:
-            selected.append(row)
-
-    # Sort by original document order.
-    selected.sort(
-        key=lambda x: (
-            int(x["page"]),
-            int(x["source_id"].split("-L")[1])
-        )
-    )
-
-    return selected
 
 
 def verify_claim(client: OpenAI, claim: str, evidence: List[Dict[str, str]], evaluation_model: str):
@@ -144,6 +134,9 @@ Rules:
 5. Cite only source IDs present in the supplied evidence. Quote the exact line text without rewriting it.
 6. If the claim says a value increased/decreased, check the correct comparison period and calculate only if both values are present.
 7. A claim that changes "under construction" to "started production" is Wrong if the source explicitly says under construction / future expected start.
+8. Financial figures must be matched to their exact reporting periods. A value reported for H1 FY27 must not be treated as a Q2 FY27 value.
+9. If the source explicitly contradicts the claim, mark it Wrong.
+10.If the source does not contain sufficient evidence,mark it "Can't verify".
 Return JSON only:
 {
  "verdict": "Correct | Wrong | Can't verify",
